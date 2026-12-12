@@ -2,6 +2,53 @@
 
 ScopeGuard 是為接案工程師與小型工作室設計的需求變更管理工具。使用者先記錄專案的原始約定，再為每筆變更登記理由與預估工時，以當時的費率評估追加費用，並追蹤內部的接受或拒絕決策。
 
-## 開發狀態
+## 從乾淨環境啟動
 
-目前已建立產品版本庫。後端規劃採用 Python、Django REST Framework 與 SQLite，透過 Swagger 展示建立基準、評估變更、決策與查看已接受總額的完整流程。啟動、測試與展示步驟將隨可執行版本提供。
+需要 Python 3.12、PowerShell 7.1 以上和瀏覽器。安裝相依需要存取 Python 套件來源。Swagger UI 5.34.1 的瀏覽器資源由 jsDelivr 提供，API 與資料庫都在本機執行。[PowerShell 遮蔽輸入說明](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/read-host?view=powershell-7.5#-maskinput)
+
+在產品版本庫根目錄開啟 PowerShell。以下命令會建立專用 Python 環境，接著進入後端目錄。
+
+```powershell
+python -m venv .venv
+$py = (Resolve-Path .\.venv\Scripts\python.exe).Path
+& $py -m pip install -r backend/requirements.txt
+& $py -m pip check
+Set-Location backend
+```
+
+在同一個終端機設定本機簽署金鑰與兩個示範密碼。輸入自選的示範密碼，終端機會遮蔽輸入。首次建置後的 seed 重跑會保留既有密碼及決策。
+
+```powershell
+$env:DJANGO_SECRET_KEY = & $py -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
+$env:SCOPEGUARD_DEMO_PASSWORD_A = Read-Host '設定示範帳號 A 的密碼' -MaskInput
+$env:SCOPEGUARD_DEMO_PASSWORD_B = Read-Host '設定示範帳號 B 的密碼' -MaskInput
+& $py manage.py migrate --noinput
+& $py manage.py seed_demo
+& $py manage.py test --noinput
+& $py manage.py runserver 127.0.0.1:8000
+```
+
+預設資料庫是 `backend/db.sqlite3`。要驗證全新安裝，可在 migration 前將 `SCOPEGUARD_DB_PATH` 指向一個新 SQLite 檔案的絕對路徑。測試使用獨立的 SQLite 資料庫。`.env.example` 列出環境變數的用途，這些設定由啟動程式的終端機提供。維持本機簽署金鑰可讓重啟前的 Session 繼續有效。
+
+## 用 Swagger 操作
+
+打開 [本機 Swagger](http://127.0.0.1:8000/api/docs/)，用 `scopeguard-demo-a` 和帳號 A 的密碼登入。每個操作展開後可按 **Try it out**，再按 **Execute**。Swagger 會使用目前的 Session 並帶入寫入所需的 CSRF 權杖。[OpenAPI schema](http://127.0.0.1:8000/api/schema/)
+
+1. 在 `GET /api/v1/projects/` 找到「某電商網站開發專案」，記下專案 id。以該 id 讀取其基準、變更清單與摘要。
+2. 核對預設時薪為 NT$1,500。三個基準為 Email 與密碼登入、商品列表與搜尋、訂單列表。三筆變更初始為 PENDING，費用依序為 NT$0、NT$6,000、NT$4,500，摘要為零。
+3. 用 `POST /api/v1/projects/` 的範例建立新專案。保留回應中的專案 id 和基準 id，用新專案的 id 呼叫 `POST /api/v1/projects/{id}/change-requests/`。執行 Swagger 的「新增訂單匯出」範例，應得到 180 分鐘、NT$4,500 和狀態 PENDING。
+4. 把變更 id 填入 `POST /api/v1/change-requests/{id}/decision/`，選 ACCEPTED。讀取新專案的 `GET /api/v1/projects/{id}/summary/`，應為 NT$4,500、180 分鐘。再次提交決策會回 409。
+5. 用另一個瀏覽器工作階段登入 `scopeguard-demo-b`。帳號 B 的清單看不到帳號 A 的專案。使用 A 的新專案 id 嘗試讀取專案或新增變更，再用 A 的 Excel 變更 id 嘗試讀變更或提交決策，四個操作皆回 404。
+
+在 `backend/` 可另執行 `& $py manage.py spectacular --validate --fail-on-warn --file schema.yml` 匯出及驗證 OpenAPI。執行結果見 [驗收紀錄](docs/ACCEPTANCE.md) 與 [資安設計](docs/SECURITY.md)。
+
+## 架構與取捨
+
+- Django、Django REST Framework 與 drf-spectacular 在同一個後端提供 Session 登入、API 與 OpenAPI。Django ORM 將專案、基準和變更保存於 SQLite。基準與專案一併在交易內建立，避免逐筆寫入中斷時留下不完整的約定。建立後的基準透過 API 唯讀。
+- 人員負責判斷需求語意。服務驗證變更類型、基準關聯及工時。時薪為新台幣整元，報價使用 Decimal，逐筆四捨五入至整元，並保存費率快照。專案摘要直接加總已接受的追加項。日後調整專案費率時仍可重現原報價。
+- 登入者作為專案擁有者，查找時先依擁有者限定資料範圍。決策在同一次資料庫更新中檢查待決狀態並寫入終態及時間，避免先讀取狀態的兩個請求互相覆寫。
+- SQLite 便於本機驗收，免裝獨立資料庫伺服器。決策採可攜的 ORM 條件更新，讓併發請求由同一條資料庫條件判定。MySQL 環境尚未實測。
+
+## 使用界線
+
+這是綁定回圈位址的本機展示。Django 開發伺服器、除錯模式與 HTTP Session 設定適用於本機試跑。展示介面為 Swagger。接受與拒絕代表專案管理者的內部決策，費用供協商參考。
