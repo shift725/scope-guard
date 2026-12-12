@@ -1,0 +1,23 @@
+# 本機設定與憑證
+.env
+.env.*
+!.env.example
+
+# Python 與 Django
+.venv/
+__pycache__/
+*.py[cod]
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+/backend/schema.yml
+
+# Vue 與 Vite
+node_modules/
+/frontend/dist/
+
+# 作業系統
+.DS_Store
+Thumbs.db
+desktop.ini
