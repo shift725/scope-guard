@@ -1,3 +1,4 @@
+from django.contrib.auth import logout
 from django.core.exceptions import ValidationError as ModelValidationError
 from django.db import transaction
 from django.shortcuts import get_object_or_404
@@ -5,6 +6,7 @@ from drf_spectacular.utils import OpenApiExample, OpenApiResponse, extend_schema
 from rest_framework import generics, status
 from rest_framework.exceptions import APIException, NotFound, ValidationError
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from .models import ChangeRequest, DecisionStatus, Project, ScopeItem
 from .serializers import (
@@ -37,6 +39,17 @@ NOT_FOUND = OpenApiResponse(ApiErrorSerializer, "找不到目前帳號可存取�
 INVALID_INPUT = OpenApiResponse(ApiErrorSerializer, "請求內容或欄位驗證失敗。")
 DECISION_CONFLICT = OpenApiResponse(ApiErrorSerializer, "變更已有決策。")
 SCOPE_ITEM_CONFLICT = OpenApiResponse(ApiErrorSerializer, "基準已被引用，或專案須保留最後一項基準。")
+
+
+class SessionLogoutView(APIView):
+    @extend_schema(
+        summary="結束目前的登入工作階段",
+        request=None,
+        responses={204: None, 403: FORBIDDEN},
+    )
+    def post(self, request):
+        logout(request)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 @extend_schema_view(

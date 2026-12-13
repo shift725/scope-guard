@@ -24,6 +24,10 @@ const projectId = ref(currentId())
 const projects = ref([])
 const detail = ref(null)
 const screen = ref('loading')
+const authenticated = ref(false)
+const signingOut = ref(false)
+const logoutError = ref('')
+const loginLink = ref(null)
 const screenError = ref('')
 const actionError = ref('')
 const showLoginLink = ref(false)
@@ -53,9 +57,51 @@ function syncRoute() {
   projectId.value = currentId()
 }
 
+function isSignedOut(error) {
+  return error.status === 401 || error.code === 'not_authenticated'
+}
+
+function clearPrivateState() {
+  activeLoad?.abort()
+  authenticated.value = false
+  projects.value = []
+  detail.value = null
+  projectForm.value = null
+  changeForm.value = null
+  screenError.value = ''
+  actionError.value = ''
+  showLoginLink.value = false
+  logoutError.value = ''
+  notice.value = ''
+}
+
+function showSignedOut() {
+  clearPrivateState()
+  screen.value = 'signed-out'
+}
+
+async function signOut() {
+  if (signingOut.value) return
+  signingOut.value = true
+  logoutError.value = ''
+  try {
+    await api.logout()
+    showSignedOut()
+  } catch (error) {
+    if (isSignedOut(error)) showSignedOut()
+    else if (authenticated.value) logoutError.value = errorMessage(error, '無法登出，請重試。')
+  } finally {
+    signingOut.value = false
+  }
+  if (screen.value === 'signed-out') {
+    await nextTick()
+    loginLink.value?.focus()
+  }
+}
+
 function report(error, output, fallback) {
-  if (error.status === 401 || error.code === 'not_authenticated') {
-    screen.value = 'signed-out'
+  if (isSignedOut(error)) {
+    showSignedOut()
     return
   }
   if (output === actionError) showLoginLink.value = error.status === 403
@@ -85,9 +131,11 @@ async function loadRoute() {
       projects.value = result
       detail.value = null
     }
+    authenticated.value = true
     screen.value = 'ready'
   } catch (error) {
     if (signal.aborted) return
+    if (error.code === 'not_found') authenticated.value = true
     screen.value = 'error'
     report(error, screenError, '無法載入資料，請重試。')
   }
@@ -105,10 +153,26 @@ watch(projectId, async (id, previous) => {
   }
 }, { immediate: true })
 
-onMounted(() => window.addEventListener('hashchange', syncRoute))
+function onPageHide(event) {
+  if (!event.persisted) return
+  clearPrivateState()
+  screen.value = 'loading'
+}
+
+function onPageShow(event) {
+  if (event.persisted) loadRoute()
+}
+
+onMounted(() => {
+  window.addEventListener('hashchange', syncRoute)
+  window.addEventListener('pagehide', onPageHide)
+  window.addEventListener('pageshow', onPageShow)
+})
 onUnmounted(() => {
   activeLoad?.abort()
   window.removeEventListener('hashchange', syncRoute)
+  window.removeEventListener('pagehide', onPageHide)
+  window.removeEventListener('pageshow', onPageShow)
 })
 
 async function openProjectForm() {
@@ -174,7 +238,7 @@ async function saveChange() {
     }
     if (changeId) await api.updateChange(changeId, payload)
     else await api.createChange(id, payload)
-    if (projectId.value !== id) return
+    if (!authenticated.value || projectId.value !== id) return
     if (changeForm.value === form) changeForm.value = null
     notice.value = changeId ? '已更新變更評估。' : '已儲存變更評估。'
     await loadRoute()
@@ -200,11 +264,11 @@ async function removeChange(change) {
   actionError.value = ''
   try {
     await api.removeChange(change.id)
-    if (projectId.value !== id) return
+    if (!authenticated.value || projectId.value !== id) return
     notice.value = '已刪除變更評估。'
     await loadRoute()
   } catch (error) {
-    if (projectId.value !== id) return
+    if (!authenticated.value || projectId.value !== id) return
     report(error, actionError, '無法刪除變更評估，請重試。')
     if (error.status === 409 || error.status === 404) await loadRoute()
   } finally {
@@ -220,11 +284,11 @@ async function decide(change, target) {
   actionError.value = ''
   try {
     await api.decide(change.id, target)
-    if (projectId.value !== id) return
+    if (!authenticated.value || projectId.value !== id) return
     notice.value = target === 'ACCEPTED' ? '已接受變更。' : '已拒絕變更。'
     await loadRoute()
   } catch (error) {
-    if (projectId.value !== id) return
+    if (!authenticated.value || projectId.value !== id) return
     report(error, actionError, '無法記錄決策，請重試。')
     if (error.status === 409) await loadRoute()
   } finally {
@@ -240,11 +304,11 @@ async function writeBaseline(write, success, failure) {
   actionError.value = ''
   try {
     await write(id)
-    if (projectId.value !== id) return
+    if (!authenticated.value || projectId.value !== id) return
     notice.value = success
     await loadRoute()
   } catch (error) {
-    if (projectId.value !== id) return
+    if (!authenticated.value || projectId.value !== id) return
     report(error, actionError, failure)
     if (error.status === 409 || error.status === 404) await loadRoute()
   } finally {
@@ -285,12 +349,16 @@ function baselineTitle(id) {
   <header class="site-header">
     <div class="frame">
       <span class="brand"><span class="brand-mark" aria-hidden="true"></span>ScopeGuard</span>
-      <a class="nav-link" href="/api/docs/">API 文件</a>
+      <div class="header-actions">
+        <a class="nav-link" href="/api/docs/">API 文件</a>
+        <button v-if="authenticated" class="secondary logout-button" type="button" :disabled="signingOut"
+          @click="signOut">{{ signingOut ? '登出中…' : '登出' }}</button>
+      </div>
     </div>
   </header>
 
   <main class="frame">
-    <a v-if="projectId" class="back-link" href="#">← 返回專案清單</a>
+    <a v-if="projectId && screen !== 'signed-out'" class="back-link" href="#">← 返回專案清單</a>
     <div class="page-head">
       <div>
         <h1 id="page-heading" ref="heading" tabindex="-1">
@@ -306,12 +374,13 @@ function baselineTitle(id) {
     </div>
 
     <p v-if="notice && screen !== 'signed-out'" class="notice" role="status">{{ notice }}</p>
+    <p v-if="logoutError" class="error detail-error" role="alert">{{ logoutError }}</p>
     <section v-if="screen === 'loading'" class="panel state">
       <p role="status">正在載入{{ projectId ? '專案詳情' : '專案' }}…</p>
     </section>
     <section v-else-if="screen === 'signed-out'" class="panel state">
       <p role="status">請登入後查看或修改你的專案。</p>
-      <a class="action" :href="loginUrl">登入</a>
+      <a ref="loginLink" class="action" :href="loginUrl">登入</a>
     </section>
     <section v-else-if="screen === 'error'" class="panel state">
       <p role="alert">{{ screenError }}</p>
@@ -477,6 +546,9 @@ function baselineTitle(id) {
   flex-wrap: wrap;
   gap: 0.75rem;
 }
+
+.header-actions { display: flex; align-items: center; gap: 0.75rem; }
+.logout-button { padding: 0.375rem 0.625rem; font-size: 0.875rem; white-space: nowrap; }
 
 .page-head { align-items: flex-end; margin-bottom: 1.25rem; }
 .page-head > div { min-width: 0; }

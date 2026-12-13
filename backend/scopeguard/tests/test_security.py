@@ -3,6 +3,7 @@ import secrets
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.contrib.sessions.models import Session
 from rest_framework.test import APIClient, APITestCase
 
 from scopeguard.models import ChangeRequest, Project, ScopeItem
@@ -247,3 +248,35 @@ class ApiSecurityTests(APITestCase):
         self.assertFalse(ChangeRequest.objects.filter(pk=removable.pk).exists())
         self.change.refresh_from_db()
         self.assertEqual((self.change.status, self.change.additional_fee), ("ACCEPTED", 6000))
+
+    def test_logout_requires_csrf_and_ends_only_the_current_session(self):
+        logout_url = "/api/v1/session/logout/"
+        current, separate = APIClient(enforce_csrf_checks=True), APIClient(enforce_csrf_checks=True)
+        self.assert_api_error(current.post(logout_url), 403, "not_authenticated")
+        form = {"username": self.owner.username, "password": self.password, "next": self.projects_url}
+
+        def sign_in(client):
+            self.assertEqual(client.get(self.login_url).status_code, 200)
+            old_token = client.cookies[settings.CSRF_COOKIE_NAME].value
+            response = client.post(self.login_url, form | {"csrfmiddlewaretoken": old_token})
+            self.assertRedirects(response, self.projects_url, fetch_redirect_response=False)
+            return old_token
+
+        old_token = sign_in(current)
+        sign_in(separate)
+        session_key = current.cookies[settings.SESSION_COOKIE_NAME].value
+        token = current.cookies[settings.CSRF_COOKIE_NAME].value
+        self.assert_api_error(current.get(logout_url), 405, "method_not_allowed")
+        self.assert_api_error(current.post(logout_url), 403, "permission_denied")
+        self.assert_api_error(current.post(logout_url, HTTP_X_CSRFTOKEN=old_token), 403, "permission_denied")
+        self.assertEqual(current.get(self.projects_url).status_code, 200)
+        self.assertTrue(Session.objects.filter(session_key=session_key).exists())
+
+        response = current.post(logout_url, HTTP_X_CSRFTOKEN=token)
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(response.content, b"")
+        self.assertFalse(Session.objects.filter(session_key=session_key).exists())
+        self.assert_api_error(current.get(self.projects_url), 403, "not_authenticated")
+        target = separate.get(self.projects_url)
+        self.assertEqual(target.status_code, 200)
+        self.assertEqual([project["id"] for project in target.data], [self.project.pk])

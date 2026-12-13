@@ -11,6 +11,7 @@ from scopeguard.views import (
     ProjectListCreateView,
     ScopeItemListView,
     ScopeItemMaintenanceView,
+    SessionLogoutView,
 )
 
 
@@ -26,6 +27,7 @@ urlpatterns = [
     path("api/v1/change-requests/<int:pk>/", ChangeRequestDetailView.as_view(), name="change-detail"),
     path("api/v1/change-requests/<int:pk>/decision/", ChangeRequestDecisionView.as_view(), name="change-decision"),
     path("api/v1/projects/<int:pk>/summary/", ProjectAcceptedWorkView.as_view(), name="project-summary"),
+    path("api/v1/session/logout/", SessionLogoutView.as_view(), name="session-logout"),
     path("api-auth/", include("rest_framework.urls")),
     path("api/schema/", SpectacularAPIView.as_view(), name="openapi-schema"),
     path(

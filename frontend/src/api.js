@@ -25,6 +25,7 @@ async function request(path, { method = 'GET', body, signal } = {}) {
   const response = await fetch('/api/v1' + path, {
     method,
     credentials: 'same-origin',
+    cache: 'no-store',
     headers,
     body: hasBody ? JSON.stringify(body) : undefined,
     signal,
@@ -54,6 +55,7 @@ export function errorMessage(error, fallback) {
 }
 
 export const api = {
+  logout: () => request('/session/logout/', { method: 'POST' }),
   projects: signal => collection('/projects/', signal),
   project: (id, signal) => request(`/projects/${id}/`, { signal }),
   changes: (id, signal) => collection(`/projects/${id}/change-requests/`, signal),
