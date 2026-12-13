@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>專案 · ScopeGuard</title>
+    <style>
+      :root {
+        font-family: Inter, "Microsoft JhengHei", system-ui, sans-serif;
+        line-height: 1.55;
+        color: #172b25;
+        background: #f4f6f3;
+        --surface: #fff;
+        --border: #d8e0db;
+        --muted: #52655d;
+        --accent: #145640;
+        --accent-hover: #0b3f2e;
+        --subtle: #edf3ee;
+      }
+
+      *, *::before, *::after { box-sizing: border-box; }
+      body { margin: 0; min-width: 0; }
+      a { color: var(--accent); }
+      button { font: inherit; }
+
+      :focus-visible {
+        outline: 3px solid #18735a;
+        outline-offset: 4px;
+      }
+
+      .frame { width: min(calc(100% - 2rem), 60rem); margin-inline: auto; }
+
+      .site-header {
+        background: var(--surface);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .site-header .frame {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        min-height: 4rem;
+      }
+
+      .brand { display: inline-flex; align-items: center; gap: 0.625rem; font-weight: 750; }
+
+      .brand-mark {
+        display: grid;
+        place-items: center;
+        width: 1.625rem;
+        height: 1.625rem;
+        border-radius: 0.375rem;
+        background: var(--accent);
+      }
+
+      .brand-mark::before {
+        content: "";
+        width: 0.625rem;
+        height: 0.625rem;
+        border: 2px solid #fff;
+        border-radius: 0.125rem;
+      }
+
+      .nav-link { padding-block: 0.5rem; font-size: 0.875rem; text-underline-offset: 0.2em; }
+
+      main.frame { padding-block: clamp(2rem, 6vw, 4rem); }
+
+      h1 {
+        margin: 0 0 1.25rem;
+        font-size: clamp(1.75rem, 4vw, 2.5rem);
+        line-height: 1.2;
+        letter-spacing: -0.025em;
+      }
+
+      .panel {
+        border: 1px solid var(--border);
+        border-radius: 0.625rem;
+        background: var(--surface);
+      }
+
+      .state { padding: 1.25rem; }
+      .state p { margin: 0; color: var(--muted); }
+      .state p + .action { margin-top: 1rem; }
+
+      .action {
+        display: inline-flex;
+        align-items: center;
+        min-height: 2.5rem;
+        padding: 0.5rem 1rem;
+        border: 1px solid transparent;
+        border-radius: 0.375rem;
+        background: var(--accent);
+        color: #fff;
+        font-weight: 650;
+        text-decoration: none;
+        cursor: pointer;
+      }
+
+      .action:hover { background: var(--accent-hover); }
+
+      table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+      th, td { padding: 1rem 1.25rem; text-align: left; overflow-wrap: anywhere; }
+      thead th { background: var(--subtle); color: var(--muted); font-size: 0.875rem; }
+      thead th:first-child { border-top-left-radius: 0.5625rem; }
+      thead th:last-child { width: 10rem; border-top-right-radius: 0.5625rem; }
+      tbody tr { border-top: 1px solid var(--border); }
+      tbody th { font-weight: 650; }
+      .rate { text-align: right; font-variant-numeric: tabular-nums; }
+
+      @media (max-width: 35rem) {
+        th, td { padding: 0.875rem; }
+        thead th:last-child { width: 7rem; }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

@@ -4,7 +4,7 @@ ScopeGuard 是為接案工程師與小型工作室設計的需求變更管理工
 
 ## 從乾淨環境啟動
 
-需要 Python 3.12、PowerShell 7.1 以上和瀏覽器。安裝相依需要存取 Python 套件來源。Swagger UI 5.34.1 的瀏覽器資源由 jsDelivr 提供，API 與資料庫都在本機執行。[PowerShell 遮蔽輸入說明](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/read-host?view=powershell-7.5#-maskinput)
+需要 Python 3.12、PowerShell 7.1 以上和瀏覽器。安裝相依需要存取 Python 與 npm 套件來源。Swagger UI 5.34.1 的瀏覽器資源由 jsDelivr 提供，API 與資料庫都在本機執行。[PowerShell 遮蔽輸入說明](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/read-host?view=powershell-7.5#-maskinput)
 
 在產品版本庫根目錄開啟 PowerShell。以下命令會建立專用 Python 環境，接著進入後端目錄。
 
@@ -30,6 +30,25 @@ $env:SCOPEGUARD_DEMO_PASSWORD_B = Read-Host '設定示範帳號 B 的密碼' -Ma
 
 預設資料庫是 `backend/db.sqlite3`。要驗證全新安裝，可在 migration 前將 `SCOPEGUARD_DB_PATH` 指向一個新 SQLite 檔案的絕對路徑。測試使用獨立的 SQLite 資料庫。`.env.example` 列出環境變數的用途，這些設定由啟動程式的終端機提供。維持本機簽署金鑰可讓重啟前的 Session 繼續有效。
 
+## 用 Vue 操作
+
+前端需要 Node.js 20.19 以上的 20.x、22.13 以上的 22.x，或 23.5 以上。驗收使用 Node.js 26.13.1。保持 Django 在 `127.0.0.1:8000` 執行，從產品根目錄另開終端機。
+
+```powershell
+Set-Location frontend
+npm.cmd ci
+npm.cmd run build
+npm.cmd run preview
+```
+
+開啟 Vite 顯示的本機位址，預設為 [Vue 展示](http://127.0.0.1:4173/)。開發時可用 `npm.cmd run dev`，預設埠為 5173。開發與建置預覽均代理 API、登入及 Django 靜態檔，瀏覽器使用同一個位址完成操作。[Vite 預覽代理](https://vite.dev/config/preview-options#preview-proxy)
+
+1. 用 `scopeguard-demo-a` 登入。開啟「某電商網站開發專案」查看原始基準、三筆示範變更與零元摘要。
+2. 回專案清單後選「新增專案」。設定時薪 NT$1,500，至少新增一項原始基準，例如「訂單列表」，再建立專案。
+3. 選「評估變更」，輸入「新增訂單匯出」、描述與判定理由，類型選「新增功能」，工時填 180 分鐘。儲存後應看到「待決策」、時薪快照 NT$1,500 與追加費用 NT$4,500。
+4. 選「接受變更」，摘要應更新為 NT$4,500／180 分鐘。完成決策的紀錄會顯示終態與時間。
+5. 另開獨立的瀏覽器工作階段，用 `scopeguard-demo-b` 登入。B 的專案清單為空，開啟 A 的專案連結會顯示找不到資源。可由「API 文件」開啟同一登入來源的 Swagger，查看端點與錯誤回應。
+
 ## 用 Swagger 操作
 
 打開 [本機 Swagger](http://127.0.0.1:8000/api/docs/)，用 `scopeguard-demo-a` 和帳號 A 的密碼登入。每個操作展開後可按 **Try it out**，再按 **Execute**。Swagger 會使用目前的 Session 並帶入寫入所需的 CSRF 權杖。[OpenAPI schema](http://127.0.0.1:8000/api/schema/)
@@ -40,10 +59,11 @@ $env:SCOPEGUARD_DEMO_PASSWORD_B = Read-Host '設定示範帳號 B 的密碼' -Ma
 4. 把變更 id 填入 `POST /api/v1/change-requests/{id}/decision/`，選 ACCEPTED。讀取新專案的 `GET /api/v1/projects/{id}/summary/`，應為 NT$4,500、180 分鐘。再次提交決策會回 409。
 5. 用另一個瀏覽器工作階段登入 `scopeguard-demo-b`。帳號 B 的清單看不到帳號 A 的專案。使用 A 的新專案 id 嘗試讀取專案或新增變更，再用 A 的 Excel 變更 id 嘗試讀變更或提交決策，四個操作皆回 404。
 
-在 `backend/` 可另執行 `& $py manage.py spectacular --validate --fail-on-warn --file schema.yml` 匯出及驗證 OpenAPI。執行結果見 [驗收紀錄](docs/ACCEPTANCE.md) 與 [資安設計](docs/SECURITY.md)。
+在 `backend/` 可另執行 `& $py manage.py spectacular --validate --fail-on-warn --file schema.yml` 匯出及驗證 OpenAPI。執行結果與背景見 [驗收紀錄](docs/ACCEPTANCE.md)、[資安設計](docs/SECURITY.md)、[產品提案](docs/PRODUCT_PROPOSAL.md) 及 [AI 協作紀錄](docs/AI_LOG.md)。
 
 ## 架構與取捨
 
+- Vue 以 Vite 提供清單、基準表單、評估與決策。畫面使用後端回傳的報價及摘要，並在寫入後重讀資料。同源代理保留 Django 原有的 Session 與 CSRF 檢查。
 - Django、Django REST Framework 與 drf-spectacular 在同一個後端提供 Session 登入、API 與 OpenAPI。Django ORM 將專案、基準和變更保存於 SQLite。基準與專案一併在交易內建立，避免逐筆寫入中斷時留下不完整的約定。建立後的基準透過 API 唯讀。
 - 人員負責判斷需求語意。服務驗證變更類型、基準關聯及工時。時薪為新台幣整元，報價使用 Decimal，逐筆四捨五入至整元，並保存費率快照。專案摘要直接加總已接受的追加項。日後調整專案費率時仍可重現原報價。
 - 登入者作為專案擁有者，查找時先依擁有者限定資料範圍。決策在同一次資料庫更新中檢查待決狀態並寫入終態及時間，避免先讀取狀態的兩個請求互相覆寫。
@@ -51,4 +71,4 @@ $env:SCOPEGUARD_DEMO_PASSWORD_B = Read-Host '設定示範帳號 B 的密碼' -Ma
 
 ## 使用界線
 
-這是綁定回圈位址的本機展示。Django 開發伺服器、除錯模式與 HTTP Session 設定適用於本機試跑。展示介面為 Swagger。接受與拒絕代表專案管理者的內部決策，費用供協商參考。
+這是綁定回圈位址的本機展示。Django 開發伺服器、除錯模式與 HTTP Session 設定適用於本機試跑。Vue 和 Swagger 均可操作。接受與拒絕代表專案管理者的內部決策，費用供協商參考。
