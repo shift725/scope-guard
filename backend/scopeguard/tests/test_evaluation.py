@@ -106,10 +106,79 @@ class EvaluationTests(APITestCase):
         self.assertEqual(self.client.get(detail).status_code, 404)
         self.assertEqual(ChangeRequest.objects.count(), 1)
 
-    def test_assessment_cannot_be_edited_or_deleted(self):
-        created = self.submit()
-        self.assertEqual(created.status_code, 201)
-        detail = f"/api/v1/change-requests/{created.data['id']}/"
-        self.assertEqual(self.client.patch(detail, {"additional_fee": 1}, format="json").status_code, 405)
-        self.assertEqual(self.client.delete(detail).status_code, 405)
-        self.assertEqual(self.client.get(detail).json(), created.json())
+    def test_pending_assessment_can_be_edited_using_its_original_rate(self):
+        created = self.submit().json()
+        detail = f"/api/v1/change-requests/{created['id']}/"
+        Project.objects.filter(pk=self.project.pk).update(hourly_rate=2000)
+        response = self.client.patch(detail, {"estimated_minutes": 240}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), created | {"estimated_minutes": 240, "additional_fee": 6000})
+        self.assertEqual(self.client.get(detail).json(), response.json())
+        self.assertEqual(
+            self.client.get(f"/api/v1/projects/{self.project.pk}/summary/").json(),
+            {"accepted_additional_fee": 0, "accepted_estimated_minutes": 0},
+        )
+
+    def test_change_types_validate_the_combined_fields_and_recalculate(self):
+        created = self.submit().json()
+        detail = f"/api/v1/change-requests/{created['id']}/"
+        for fields, classification, fee in [
+            ({"change_type": "MODIFICATION", "scope_item": self.item.pk}, "OUT_OF_SCOPE", 4500),
+            ({"change_type": "CLARIFICATION", "estimated_minutes": 0}, "IN_SCOPE", 0),
+            ({"change_type": "ADDITION", "scope_item": None, "estimated_minutes": 60}, "OUT_OF_SCOPE", 1500),
+        ]:
+            with self.subTest(kind=fields["change_type"]):
+                response = self.client.patch(detail, fields, format="json")
+                self.assertEqual(response.status_code, 200)
+                created = created | fields | {"scope_classification": classification, "additional_fee": fee}
+                self.assertEqual(response.json(), created)
+        self.assertEqual(self.client.get(detail).json(), created)
+
+    def test_invalid_patch_leaves_the_assessment_unchanged(self):
+        created = self.submit().json()
+        detail = f"/api/v1/change-requests/{created['id']}/"
+        other_project = Project.objects.create(owner=self.owner, name="其他專案", hourly_rate=1500)
+        other_item = other_project.scope_items.create(title="其他專案基準")
+        for change in [
+            {}, {"title": " "}, {"scope_item": self.item.pk}, {"change_type": "CLARIFICATION"},
+            {"change_type": "MODIFICATION", "scope_item": other_item.pk}, {"estimated_minutes": 0},
+            {"additional_fee": 1}, {"hourly_rate_snapshot": 1}, {"status": "ACCEPTED"},
+        ]:
+            with self.subTest(change=change):
+                self.assertEqual(self.client.patch(detail, change, format="json").status_code, 400)
+        self.assertEqual(self.client.get(detail).json(), created)
+
+    def test_delete_pending_assessments_releases_only_their_own_baseline_references(self):
+        fields = {"change_type": "MODIFICATION", "scope_item": self.item.pk}
+        first = self.submit(**fields).json()
+        second = self.submit(**fields).json()
+        detail = f"/api/v1/change-requests/{first['id']}/"
+        other_detail = f"/api/v1/change-requests/{second['id']}/"
+        baseline = f"/api/v1/projects/{self.project.pk}/scope-items/{self.item.pk}/"
+        self.assertEqual(self.client.delete(detail).status_code, 204)
+        self.assertEqual(self.client.get(detail).status_code, 404)
+        self.assertEqual(self.client.delete(detail).status_code, 404)
+        self.assertEqual(self.client.get(self.url).json(), [second])
+        self.assertEqual(self.client.patch(baseline, {"title": "重命名"}, format="json").status_code, 409)
+
+        self.assertEqual(self.client.delete(other_detail).status_code, 204)
+        self.assertEqual(self.client.get(self.url).json(), [])
+        self.assertEqual(self.client.patch(baseline, {"title": "重命名"}, format="json").status_code, 200)
+        conflict = self.client.delete(baseline)
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(conflict.json()["code"], "last_scope_item")
+
+    def test_editing_or_deleting_terminal_assessments_returns_a_conflict(self):
+        for status in ("ACCEPTED", "REJECTED"):
+            with self.subTest(status=status):
+                created = self.submit().json()
+                detail = f"/api/v1/change-requests/{created['id']}/"
+                decided = self.client.post(detail + "decision/", {"status": status}, format="json")
+                self.assertEqual(decided.status_code, 200)
+                response = self.client.patch(detail, {"estimated_minutes": 240}, format="json")
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.json()["code"], "decision_conflict")
+                deleted = self.client.delete(detail)
+                self.assertEqual(deleted.status_code, 409)
+                self.assertEqual(deleted.json()["code"], "decision_conflict")
+                self.assertEqual(self.client.get(detail).json(), decided.json())

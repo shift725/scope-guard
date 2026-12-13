@@ -91,12 +91,12 @@ class ProjectApiTests(APITestCase):
         self.assertEqual(self.client.post(self.projects_url, self.project_input(), format="json").status_code, 403)
         self.assertFalse(Project.objects.exists())
 
-    def test_existing_baseline_is_read_only(self):
+    def test_unsupported_project_and_collection_writes_are_rejected(self):
         created = self.client.post(self.projects_url, self.project_input(), format="json")
         self.assertEqual(created.status_code, 201)
         detail = f"{self.projects_url}{created.data['id']}/"
         baseline = detail + "scope-items/"
-        for method, url in [("patch", detail), ("delete", detail), ("post", baseline), ("patch", baseline)]:
+        for method, url in [("patch", detail), ("delete", detail), ("patch", baseline), ("delete", baseline)]:
             with self.subTest(method=method, url=url):
                 response = getattr(self.client, method)(url, {}, format="json")
                 self.assertEqual(response.status_code, 405)

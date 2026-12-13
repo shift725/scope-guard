@@ -14,21 +14,22 @@ function csrfToken() {
     ?.slice('csrftoken='.length)
 }
 
-async function request(path, { body, signal } = {}) {
+async function request(path, { method = 'GET', body, signal } = {}) {
   const headers = { Accept: 'application/json' }
   const hasBody = body !== undefined
-  if (hasBody) {
-    headers['Content-Type'] = 'application/json'
+  if (hasBody) headers['Content-Type'] = 'application/json'
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
     const token = csrfToken()
     if (token) headers['X-CSRFToken'] = token
   }
   const response = await fetch('/api/v1' + path, {
-    method: hasBody ? 'POST' : 'GET',
+    method,
     credentials: 'same-origin',
     headers,
     body: hasBody ? JSON.stringify(body) : undefined,
     signal,
   })
+  if (response.status === 204) return
   const data = await response.json().catch(() => null)
   if (!response.ok) throw new ApiError(response.status, data)
   if (data === null) throw new TypeError('Expected a JSON response')
@@ -57,7 +58,12 @@ export const api = {
   project: (id, signal) => request(`/projects/${id}/`, { signal }),
   changes: (id, signal) => collection(`/projects/${id}/change-requests/`, signal),
   summary: (id, signal) => request(`/projects/${id}/summary/`, { signal }),
-  createProject: body => request('/projects/', { body }),
-  createChange: (id, body) => request(`/projects/${id}/change-requests/`, { body }),
-  decide: (id, status) => request(`/change-requests/${id}/decision/`, { body: { status } }),
+  createProject: body => request('/projects/', { method: 'POST', body }),
+  createBaseline: (project, body) => request(`/projects/${project}/scope-items/`, { method: 'POST', body }),
+  updateBaseline: (project, item, body) => request(`/projects/${project}/scope-items/${item}/`, { method: 'PATCH', body }),
+  removeBaseline: (project, item) => request(`/projects/${project}/scope-items/${item}/`, { method: 'DELETE' }),
+  createChange: (id, body) => request(`/projects/${id}/change-requests/`, { method: 'POST', body }),
+  updateChange: (id, body) => request(`/change-requests/${id}/`, { method: 'PATCH', body }),
+  removeChange: id => request(`/change-requests/${id}/`, { method: 'DELETE' }),
+  decide: (id, status) => request(`/change-requests/${id}/decision/`, { method: 'POST', body: { status } }),
 }

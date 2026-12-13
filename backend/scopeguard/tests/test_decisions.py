@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -165,3 +165,106 @@ class ConcurrentDecisionTests(TransactionTestCase):
         change.refresh_from_db()
         self.assertEqual(change.status, winner["status"])
         self.assertEqual(change.decided_at, parse_datetime(winner["decided_at"]))
+
+    def test_decision_returns_the_committed_quote_after_a_concurrent_edit(self):
+        from scopeguard.services import decide_change
+
+        owner = get_user_model().objects.create_user(username="concurrent-editor")
+        project = Project.objects.create(owner=owner, name="並行編輯", hourly_rate=1500)
+        change = create_evaluation(project)
+        detail_url = f"/api/v1/change-requests/{change.pk}/"
+        reviewer, editor = APIClient(), APIClient()
+        reviewer.force_login(owner)
+        editor.force_login(owner)
+        decision_read = Event()
+        edited = Event()
+        reviewer_connection = []
+
+        def decide_after_edit(candidate, *, status):
+            self.assertEqual(candidate.additional_fee, 4500)
+            reviewer_connection.append(connection.connection)
+            decision_read.set()
+            self.assertTrue(edited.wait(timeout=5))
+            return decide_change(candidate, status=status)
+
+        def send_decision():
+            try:
+                return reviewer.post(decision_url(change), {"status": "ACCEPTED"}, format="json")
+            finally:
+                connections.close_all()
+
+        with patch("scopeguard.views.decide_change", side_effect=decide_after_edit):
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                future = worker.submit(send_decision)
+                try:
+                    self.assertTrue(decision_read.wait(timeout=5))
+                    self.assertIsNot(reviewer_connection[0], connection.connection)
+                    edited_response = editor.patch(detail_url, {"estimated_minutes": 240}, format="json")
+                finally:
+                    edited.set()
+                decision_response = future.result(timeout=10)
+
+        self.assertEqual(edited_response.status_code, 200)
+        self.assertEqual(decision_response.status_code, 200)
+        self.assertEqual(decision_response.data["additional_fee"], 6000)
+        self.assertEqual(decision_response.data, editor.get(detail_url).data)
+        self.assertEqual(
+            editor.get(f"/api/v1/projects/{project.pk}/summary/").json(),
+            {"accepted_additional_fee": 6000, "accepted_estimated_minutes": 240},
+        )
+
+    def test_concurrent_delete_and_decision_follow_the_order_of_committed_writes(self):
+        from scopeguard.services import decide_change
+
+        owner = get_user_model().objects.create_user(username="concurrent-deleter")
+        reviewer, editor = APIClient(), APIClient()
+        reviewer.force_login(owner)
+        editor.force_login(owner)
+
+        for decision_first, expected in [(False, (204, 404)), (True, (409, 200))]:
+            with self.subTest(decision_first=decision_first):
+                project = Project.objects.create(owner=owner, name="並行刪除", hourly_rate=1500)
+                change = create_evaluation(project)
+                detail_url = f"/api/v1/change-requests/{change.pk}/"
+                ready_for_delete = Event()
+                delete_finished = Event()
+                reviewer_connection = []
+
+                def coordinate_decision(candidate, *, status):
+                    reviewer_connection.append(connection.connection)
+                    if decision_first:
+                        applied = decide_change(candidate, status=status)
+                    ready_for_delete.set()
+                    self.assertTrue(delete_finished.wait(timeout=5))
+                    return applied if decision_first else decide_change(candidate, status=status)
+
+                def send_decision():
+                    try:
+                        return reviewer.post(decision_url(change), {"status": "ACCEPTED"}, format="json")
+                    finally:
+                        connections.close_all()
+
+                with patch("scopeguard.views.decide_change", side_effect=coordinate_decision):
+                    with ThreadPoolExecutor(max_workers=1) as worker:
+                        future = worker.submit(send_decision)
+                        try:
+                            self.assertTrue(ready_for_delete.wait(timeout=5))
+                            self.assertIsNot(reviewer_connection[0], connection.connection)
+                            deleted = editor.delete(detail_url)
+                        finally:
+                            delete_finished.set()
+                        decision = future.result(timeout=10)
+
+                self.assertEqual((deleted.status_code, decision.status_code), expected)
+                self.assertEqual(
+                    editor.get(f"/api/v1/projects/{project.pk}/summary/").json(),
+                    {"accepted_additional_fee": 4500 if decision_first else 0,
+                     "accepted_estimated_minutes": 180 if decision_first else 0},
+                )
+                latest = editor.get(detail_url)
+                if decision_first:
+                    self.assertEqual(latest.json(), decision.json())
+                    self.assertIsNotNone(latest.data["decided_at"])
+                else:
+                    self.assertEqual(latest.status_code, 404)
+                    self.assertEqual(decision.json()["code"], "not_found")

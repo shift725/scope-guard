@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, errorMessage } from './api.js'
+import BaselinePanel from './components/BaselinePanel.vue'
 
 const loginUrl = '/api-auth/login/?next=/'
 const types = {
@@ -34,7 +35,10 @@ const projectForm = ref(null)
 const changeForm = ref(null)
 const savingProject = ref(false)
 const savingChange = ref(false)
+const savingBaseline = ref(false)
 const deciding = ref(null)
+const removingChange = ref(null)
+const changeActionBusy = computed(() => savingChange.value || deciding.value !== null || removingChange.value !== null)
 const needsBaseline = computed(() => changeForm.value?.change_type !== 'ADDITION')
 const clarification = computed(() => changeForm.value?.change_type === 'CLARIFICATION')
 
@@ -134,42 +138,82 @@ async function saveProject() {
   }
 }
 
-async function openChangeForm() {
+async function openChangeForm(change = null) {
   notice.value = ''
   actionError.value = ''
   changeForm.value = {
-    title: '', description: '', classification_reason: '',
-    change_type: 'ADDITION', scope_item: '', estimated_minutes: '',
+    id: change?.id ?? null,
+    title: change?.title ?? '',
+    description: change?.description ?? '',
+    classification_reason: change?.classification_reason ?? '',
+    change_type: change?.change_type ?? 'ADDITION',
+    scope_item: change?.scope_item ?? '',
+    estimated_minutes: change?.estimated_minutes ?? '',
   }
   await nextTick()
   changeTitle.value?.focus()
 }
 
+function cancelChangeForm() {
+  changeForm.value = null
+  actionError.value = ''
+}
+
 async function saveChange() {
-  if (savingChange.value) return
+  if (changeActionBusy.value) return
   const id = projectId.value
   const form = changeForm.value
   actionError.value = ''
   savingChange.value = true
   try {
-    await api.createChange(id, {
-      ...form,
+    const { id: changeId, ...fields } = form
+    const payload = {
+      ...fields,
       estimated_minutes: clarification.value ? 0 : form.estimated_minutes,
       scope_item: needsBaseline.value ? form.scope_item : null,
-    })
+    }
+    if (changeId) await api.updateChange(changeId, payload)
+    else await api.createChange(id, payload)
     if (projectId.value !== id) return
     if (changeForm.value === form) changeForm.value = null
-    notice.value = '已儲存變更評估。'
+    notice.value = changeId ? '已更新變更評估。' : '已儲存變更評估。'
     await loadRoute()
   } catch (error) {
-    if (changeForm.value === form) report(error, actionError, '無法儲存變更，請重試。')
+    if (changeForm.value !== form) return
+    report(error, actionError, '無法儲存變更，請重試。')
+    if (form.id && (error.status === 409 || error.status === 404)) {
+      changeForm.value = null
+      await loadRoute()
+    }
   } finally {
     savingChange.value = false
   }
 }
 
+async function removeChange(change) {
+  if (changeActionBusy.value || changeForm.value) return
+  if (!window.confirm(`永久刪除變更評估「${change.title}」？`)) return
+
+  const id = projectId.value
+  removingChange.value = change.id
+  notice.value = ''
+  actionError.value = ''
+  try {
+    await api.removeChange(change.id)
+    if (projectId.value !== id) return
+    notice.value = '已刪除變更評估。'
+    await loadRoute()
+  } catch (error) {
+    if (projectId.value !== id) return
+    report(error, actionError, '無法刪除變更評估，請重試。')
+    if (error.status === 409 || error.status === 404) await loadRoute()
+  } finally {
+    removingChange.value = null
+  }
+}
+
 async function decide(change, target) {
-  if (deciding.value !== null) return
+  if (changeActionBusy.value || changeForm.value?.id === change.id) return
   const id = projectId.value
   deciding.value = change.id
   notice.value = ''
@@ -186,6 +230,50 @@ async function decide(change, target) {
   } finally {
     deciding.value = null
   }
+}
+
+async function writeBaseline(write, success, failure) {
+  if (savingBaseline.value) return
+  const id = projectId.value
+  savingBaseline.value = true
+  notice.value = ''
+  actionError.value = ''
+  try {
+    await write(id)
+    if (projectId.value !== id) return
+    notice.value = success
+    await loadRoute()
+  } catch (error) {
+    if (projectId.value !== id) return
+    report(error, actionError, failure)
+    if (error.status === 409 || error.status === 404) await loadRoute()
+  } finally {
+    savingBaseline.value = false
+  }
+}
+
+function createBaseline(fields) {
+  return writeBaseline(
+    project => api.createBaseline(project, fields),
+    '已新增原始基準。',
+    '無法新增原始基準，請重試。',
+  )
+}
+
+function updateBaseline(itemId, fields) {
+  return writeBaseline(
+    project => api.updateBaseline(project, itemId, fields),
+    '已更新原始基準。',
+    '無法更新原始基準，請重試。',
+  )
+}
+
+function removeBaseline(itemId) {
+  return writeBaseline(
+    project => api.removeBaseline(project, itemId),
+    '已刪除原始基準。',
+    '無法刪除原始基準，請重試。',
+  )
 }
 
 function baselineTitle(id) {
@@ -287,29 +375,30 @@ function baselineTitle(id) {
         </dl>
       </section>
 
+      <p v-if="actionError" class="error detail-error" role="alert">
+        {{ actionError }} <a v-if="showLoginLink" :href="loginUrl">重新登入</a>
+      </p>
+
       <div class="detail-grid">
-        <section class="panel workspace-panel baseline" aria-labelledby="baseline-heading">
-          <h2 id="baseline-heading">原始基準</h2>
-          <ol v-if="detail.project.scope_items.length" class="baseline-list">
-            <li v-for="item in detail.project.scope_items" :key="item.id">
-              <strong>{{ item.title }}</strong>
-              <p v-if="item.description" class="description">{{ item.description }}</p>
-            </li>
-          </ol>
-          <p v-else role="status" class="description">目前沒有基準項目。</p>
-        </section>
+        <BaselinePanel
+          :items="detail.project.scope_items"
+          :changes="detail.changes"
+          :saving="savingBaseline"
+          @create="createBaseline"
+          @save="updateBaseline"
+          @remove="removeBaseline"
+          @editing="actionError = ''"
+        />
 
         <section class="change-workspace" aria-labelledby="change-heading">
           <div class="section-head">
             <h2 id="change-heading">變更評估</h2>
-            <button v-if="!changeForm" class="action" type="button" @click="openChangeForm">評估變更</button>
+            <button v-if="!changeForm" class="action" type="button" :disabled="changeActionBusy"
+              @click="openChangeForm()">評估變更</button>
           </div>
-          <p v-if="actionError" class="error" role="alert">
-            {{ actionError }} <a v-if="showLoginLink" :href="loginUrl">重新登入</a>
-          </p>
-
           <form v-if="changeForm" class="panel workspace-panel" @submit.prevent="saveChange">
-            <fieldset class="form-fields" :disabled="savingChange">
+            <h3 v-if="changeForm.id">編輯變更評估</h3>
+            <fieldset class="form-fields" :disabled="changeActionBusy">
               <label class="field">變更標題<input ref="changeTitle" v-model="changeForm.title" maxlength="200" required /></label>
               <label class="field">變更描述<textarea v-model="changeForm.description" rows="3" maxlength="4000" required></textarea></label>
               <div class="fields two-column">
@@ -335,7 +424,7 @@ function baselineTitle(id) {
               <label class="field">判定理由<textarea v-model="changeForm.classification_reason" rows="2" maxlength="4000" required></textarea></label>
               <div class="actions">
                 <button class="action" type="submit">{{ savingChange ? '儲存中…' : '儲存評估' }}</button>
-                <button class="secondary" type="button" @click="changeForm = null">取消</button>
+                <button class="secondary" type="button" @click="cancelChangeForm">取消</button>
               </div>
             </fieldset>
           </form>
@@ -362,9 +451,16 @@ function baselineTitle(id) {
             </dl>
             <p v-if="change.decided_at" class="decided-at">決策時間 <time :datetime="change.decided_at">{{ date.format(new Date(change.decided_at)) }}</time></p>
             <div v-else class="actions decision-actions">
-              <button class="action" type="button" :disabled="deciding !== null" @click="decide(change, 'ACCEPTED')">接受變更</button>
-              <button class="secondary" type="button" :disabled="deciding !== null" @click="decide(change, 'REJECTED')">拒絕變更</button>
+              <button class="secondary" type="button" :disabled="changeActionBusy || !!changeForm"
+                :aria-label="'編輯評估 ' + change.title" @click="openChangeForm(change)">編輯</button>
+              <button class="secondary" type="button" :disabled="changeActionBusy || !!changeForm"
+                :aria-label="'刪除評估 ' + change.title" @click="removeChange(change)">刪除</button>
+              <button class="action" type="button" :disabled="changeActionBusy || changeForm?.id === change.id"
+                @click="decide(change, 'ACCEPTED')">接受變更</button>
+              <button class="secondary" type="button" :disabled="changeActionBusy || changeForm?.id === change.id"
+                @click="decide(change, 'REJECTED')">拒絕變更</button>
               <span v-if="deciding === change.id" role="status">處理中…</span>
+              <span v-else-if="removingChange === change.id" role="status">刪除中…</span>
             </div>
           </article>
         </section>
@@ -438,10 +534,7 @@ button:disabled { cursor: wait; opacity: 0.6; }
 .summary-values dd { margin: 0.25rem 0 0; font-size: clamp(1.25rem, 4vw, 1.75rem); font-weight: 700; overflow-wrap: anywhere; }
 
 .detail-grid { display: grid; grid-template-columns: minmax(0, 16rem) minmax(0, 1fr); gap: 1rem; align-items: start; }
-.baseline-list { margin: 0.875rem 0 0; padding-inline-start: 1.5rem; }
-.baseline-list li { padding-block: 0.5rem; overflow-wrap: anywhere; }
-.baseline-list li + li { border-top: 1px solid var(--border); }
-.baseline-list p { margin: 0.25rem 0 0; }
+.detail-error { margin-bottom: 1rem; }
 .change-workspace { display: grid; gap: 0.75rem; min-width: 0; }
 .change-card .description { margin: 0.75rem 0; }
 .tags { display: flex; flex-wrap: wrap; gap: 0.375rem; }

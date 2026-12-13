@@ -10,6 +10,7 @@ from scopeguard.views import (
     ProjectDetailView,
     ProjectListCreateView,
     ScopeItemListView,
+    ScopeItemMaintenanceView,
 )
 
 
@@ -17,6 +18,10 @@ urlpatterns = [
     path("api/v1/projects/", ProjectListCreateView.as_view(), name="project-list"),
     path("api/v1/projects/<int:pk>/", ProjectDetailView.as_view(), name="project-detail"),
     path("api/v1/projects/<int:pk>/scope-items/", ScopeItemListView.as_view(), name="scope-item-list"),
+    path(
+        "api/v1/projects/<int:project_id>/scope-items/<int:item_id>/",
+        ScopeItemMaintenanceView.as_view(), name="scope-item-maintenance",
+    ),
     path("api/v1/projects/<int:pk>/change-requests/", ProjectChangesView.as_view(), name="project-changes"),
     path("api/v1/change-requests/<int:pk>/", ChangeRequestDetailView.as_view(), name="change-detail"),
     path("api/v1/change-requests/<int:pk>/decision/", ChangeRequestDecisionView.as_view(), name="change-decision"),

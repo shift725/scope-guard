@@ -101,6 +101,20 @@ class ApiSecurityTests(APITestCase):
         self.change.refresh_from_db()
         self.assertEqual((self.change.status, self.change.decided_at, self.change.additional_fee), ("PENDING", None, 4500))
 
+    def test_edit_and_delete_require_a_session_and_the_assessment_owner(self):
+        missing_url = f"/api/v1/change-requests/{self.change.pk + 1000}/"
+        for method, body in [("patch", {"estimated_minutes": 240}), ("delete", None)]:
+            with self.subTest(method=method):
+                self.client.logout()
+                send = getattr(self.client, method)
+                self.assert_api_error(send(self.change_url, body, format="json"), 403, "not_authenticated")
+                self.client.force_login(self.other)
+                blocked = self.assert_api_error(send(self.change_url, body, format="json"), 404, "not_found")
+                missing = self.assert_api_error(send(missing_url, body, format="json"), 404, "not_found")
+                self.assertEqual(blocked, missing)
+        self.change.refresh_from_db()
+        self.assertEqual((self.change.estimated_minutes, self.change.additional_fee), (180, 4500))
+
     def test_baseline_scope_errors_hide_whether_foreign_item_exists(self):
         self.client.force_login(self.other)
         target = Project.objects.create(owner=self.other, name="目標", hourly_rate=500)
@@ -164,7 +178,7 @@ class ApiSecurityTests(APITestCase):
         self.assertEqual(self.assert_api_error(malformed, 400, "parse_error")["fields"], {})
         invalid = self.client.post(self.projects_url, [], format="json")
         self.assertIn("non_field_errors", self.assert_api_error(invalid, 400, "validation_error")["fields"])
-        forbidden_method = self.client.patch(self.change_url, {"status": "ACCEPTED"}, format="json")
+        forbidden_method = self.client.put(self.change_url, {"status": "ACCEPTED"}, format="json")
         self.assertEqual(self.assert_api_error(forbidden_method, 405, "method_not_allowed")["fields"], {})
         self.assertIn("GET", forbidden_method.headers["Allow"])
         first = self.client.post(self.decision_url, {"status": "ACCEPTED"}, format="json")
@@ -202,25 +216,34 @@ class ApiSecurityTests(APITestCase):
         new_token = client.cookies[csrf_name].value
         self.assertTrue(old_token != new_token, "Session login must rotate the CSRF token")
 
+        removable = evaluate_change(project=self.project, **self.change_input())
+        remove_url = f"/api/v1/change-requests/{removable.pk}/"
         writes = [
-            (self.projects_url, self.project_input(), 201),
-            (self.changes_url, self.change_input(), 201),
-            (self.decision_url, {"status": "ACCEPTED"}, 200),
+            ("post", self.projects_url, self.project_input(), 201),
+            ("post", self.project_url + "scope-items/", {"title": "客服回覆", "description": "回覆時間"}, 201),
+            ("post", self.changes_url, self.change_input(), 201),
+            ("patch", self.change_url, {"estimated_minutes": 240}, 200),
+            ("delete", remove_url, None, 204),
+            ("post", self.decision_url, {"status": "ACCEPTED"}, 200),
         ]
-        for url, payload, _ in writes:
-            with self.subTest(url=url):
-                rejected = client.post(url, payload, format="json")
+        for method, url, payload, _ in writes:
+            with self.subTest(method=method, url=url):
+                send = getattr(client, method)
+                rejected = send(url, payload, format="json")
                 self.assert_api_error(rejected, 403, "permission_denied")
-                stale = client.post(url, payload, format="json", HTTP_X_CSRFTOKEN=old_token)
+                stale = send(url, payload, format="json", HTTP_X_CSRFTOKEN=old_token)
                 self.assert_api_error(stale, 403, "permission_denied")
-        self.assertEqual((Project.objects.count(), ChangeRequest.objects.count()), (1, 1))
+        self.assertEqual((Project.objects.count(), ChangeRequest.objects.count()), (1, 2))
+        self.assertEqual(self.project.scope_items.count(), 1)
         self.change.refresh_from_db()
         self.assertEqual(self.change.status, "PENDING")
 
-        for url, payload, expected in writes:
-            with self.subTest(url=url):
-                response = client.post(url, payload, format="json", HTTP_X_CSRFTOKEN=new_token)
+        for method, url, payload, expected in writes:
+            with self.subTest(method=method, url=url):
+                response = getattr(client, method)(url, payload, format="json", HTTP_X_CSRFTOKEN=new_token)
                 self.assertEqual(response.status_code, expected)
         self.assertEqual((Project.objects.count(), ChangeRequest.objects.count()), (2, 2))
+        self.assertTrue(self.project.scope_items.filter(title="客服回覆", description="回覆時間").exists())
+        self.assertFalse(ChangeRequest.objects.filter(pk=removable.pk).exists())
         self.change.refresh_from_db()
-        self.assertEqual(self.change.status, "ACCEPTED")
+        self.assertEqual((self.change.status, self.change.additional_fee), ("ACCEPTED", 6000))

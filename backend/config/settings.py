@@ -53,6 +53,8 @@ test_db_dir = Path(os.environ.get("SCOPEGUARD_TEST_DB_DIR") or BASE_DIR)
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
+        # Take the write lock before reading conditions that a concurrent write can change.
+        "OPTIONS": {"transaction_mode": "IMMEDIATE"},
         "NAME": os.environ.get("SCOPEGUARD_DB_PATH") or BASE_DIR / "db.sqlite3",
         "TEST": {"NAME": test_db_dir / f"scopeguard-test-{uuid4().hex}.sqlite3"},
     },
